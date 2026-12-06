@@ -1,0 +1,28 @@
+{
+  "spokes": [
+    {
+      "name": "strata-gfx906",
+      "repo_path": "../strata-gfx906",
+      "dest_rel": "engine/include/gfx906_kit",
+      "verifier_rel": "tools/verify_gfx906_kit.py"
+    },
+    {
+      "name": "llama-gfx906",
+      "repo_path": "../llama-gfx906",
+      "dest_rel": "ggml/src/ggml-hip/gfx906_kit",
+      "verifier_rel": "scripts/verify_gfx906_kit.py"
+    },
+    {
+      "name": "vllm-gfx906",
+      "repo_path": "../vllm-gfx906",
+      "dest_rel": "csrc/third_party/gfx906_kit",
+      "verifier_rel": "tools/verify_gfx906_kit.py"
+    },
+    {
+      "name": "maya-gfx906",
+      "repo_path": "../maya-gfx906",
+      "dest_rel": "third_party/gfx906_kit",
+      "verifier_rel": "tools/verify_gfx906_kit.py"
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+# `gfx906-kit` — Portable AMD Instinct MI50 / MI60 (`gfx906`) Hardware Optimization Kit
+
+Standalone, header-only Layer-1 toolkit targeting real GCN5 (`gfx906` / Vega 20) silicon.
+Depends only on C++20 and ROCm HIP (`<hip/hip_runtime.h>`, `<hip/hip_fp16.h>`).
+Carries zero AI-engine dependencies and distributes cleanly into `strata-gfx906`, `llama-gfx906`, `vllm-gfx906`, `maya-gfx906`, or custom PyTorch/HIP extensions.
+
+## Architecture: Hub-and-Spoke
+
+- **Hub (`gfx906-kit`, Layer 1):** Single source of truth for MI50 hardware primitives, GEMM epilogues, quantized dot kernels, and standalone GPU verification tests.
+- **Spokes (`*-gfx906`, Layer 2):** Each AI engine fork vendors a tagged `gfx906-kit` release via `tools/sync_to_spoke.py` and enforces zero local drift with `tools/verify_vendored_kit.py`.
+
+## Modules
+
+| Header | Contents | MI50 (`gfx906`) Hardware Mechanism |
+|---|---|---|
+| `gfx906_kit/core/arch.h` | `is_gfx906_arch`, wave64 constants, `align_wave64_threads` | Pure host+device runtime `gfx906` matching (never use `HSA_OVERRIDE_GFX_VERSION`) |
+| `gfx906_kit/core/math_intrinsics.h` | `sdot4`, `fdot2`, `fdot2_h2`, `alignbyte`, `byte_perm`, `table16_perm*`, `iq4nl_lut4`, `u4_pair_to_h2u`, `s8_pair_to_h2u_div128` | `v_dot4_i32_i8` (53.6 TOPS), `v_dot2_f32_f16` (26.8 TFLOPS FP16→FP32), 1-op `v_perm_b32` (avoids HIP `__byte_perm` spills), `v_alignbyte_b32` |
+| `gfx906_kit/core/wave32_on_64.h` | `ballot32`, `xor_i32<O>`, `xor_f32<O>`, `subwarp_sum<W>`, `wave32_max` | DPP `quad_perm` (`0xB1`/`0x4E`) + `ds_swizzle_b32` BitMode (`(O<<10)\|0x1F`) strictly within 32-lane halves (`GFX906_KIT_NO_DPP` opt-out) |
+| `gfx906_kit/core/mem_loads.h` | `u32_a2`, `ld32_a2`, `ld16_a2`, `q8_warp_load4`, `q8_hw_load2` | GCN5 2-byte-aligned 32-bit loads + coalesced `Q8_0` loaders |
+| `gfx906_kit/gemm/bf16_compat.cuh` | `bf16_to_f16_sat_kernel`, `widen_rows_f16_inplace_kernel` + wave64 launchers | Avoids slow software BF16 GEMM fallback; pairs with FP16-out rocBLAS/hipBLAS GEMM |
+| `gfx906_kit/gemm/splitk_reduce.cuh` | `reduce_widen_f16_kernel<S>` + `launch_reduce_widen_f16<S>` | Vectorized Split-K FP16 partial reduction to FP32 |
+| `gfx906_kit/quant/gguf_blocks.h` | `Q81Block`, `Q80Block`, `Q40Block`, `IQ4NLBlock`, `Q4KBlock`, `Q5KBlock`, `Q6KBlock`, `IQ4XSBlock`, `row_bytes` | Exact ggml/GGUF binary layouts with compile-time size assertions |
+| `gfx906_kit/quant/gguf_dot.cuh` | Compact LDS stager (`sx`+`sd`+`ss16`), unified `row_dot<TYPE, NCOLS, TPR>`, persistent `mmvq_kernel`, `launch_mmvq` | Native `sdot4` + 3-op `v_perm_b32` LUT + precomputed `int16` 16-element sums |
+
+Umbrella headers (`gfx906_primitives.h`, `gfx906_gemm_epilogue.cuh`, `gfx906_gguf_dot.cuh`) remain available for single-include callers.
+
+## Build and Test on MI50 (`gfx906`)
+
+```bash
+ROC=/opt/rocm
+cmake -S . -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_HIP_ARCHITECTURES=gfx906 \
+  -DCMAKE_HIP_COMPILER="$ROC/lib/llvm/bin/clang++" \
+  -DCMAKE_HIP_COMPILER_ROCM_ROOT="$ROC" \
+  -DCMAKE_PREFIX_PATH="$ROC" \
+  -DGFX906_KIT_BUILD_TESTS=ON \
+  -DGFX906_KIT_BUILD_BENCH=ON
+cmake --build build -j
+HIP_VISIBLE_DEVICES=0 ctest --test-dir build --output-on-failure
+HIP_VISIBLE_DEVICES=0 ./build/gfx906_bench_gguf_mmvq
+```
+
+## Sync Into Any Spoke Repository
+
+```bash
+# Sync pinned kit into a spoke repo and generate GFX906_KIT_MANIFEST.json:
+python3 tools/sync_to_spoke.py \
+  --spoke /path/to/strata-gfx906 \
+  --dest engine/include/gfx906_kit \
+  --verifier tools/verify_gfx906_kit.py
+
+# Verify zero local drift inside the spoke:
+python3 /path/to/strata-gfx906/tools/verify_gfx906_kit.py \
+  --dir /path/to/strata-gfx906/engine/include/gfx906_kit
+
+# Fan out across all registered spokes:
+./tools/fanout_sync.sh spokes.local.json --dry-run
+```
+
+## Portability Rules
+
+1. Compile for real `gfx906` (`--offload-arch=gfx906`). Never set `HSA_OVERRIDE_GFX_VERSION`.
+2. Include `*.cuh` kernel headers at file scope, never inside an anonymous namespace.
+3. Keep launch block sizes exact multiples of 64 (physical wave64).
+4. Never edit vendored files inside a spoke repo; commit fixes in `gfx906-kit`, validate on MI50, tag, and sync.
