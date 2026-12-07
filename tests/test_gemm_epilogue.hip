@@ -131,6 +131,55 @@ int main() {
         }
     }
 
+    // 2b. Test generic reverse-order widen_rows_f16_inplace fallback for narrow / unaligned N & ldy
+    for (auto [N, ldy] : std::vector<std::pair<int, int>>{{1, 1}, {4, 4}, {7, 9}, {20, 20}, {32, 33}, {300, 305}}) {
+        const int T = 5;
+        std::vector<float> h_buf(static_cast<std::size_t>(T) * ldy, -999.0f);
+        std::vector<float> h_exp(static_cast<std::size_t>(T) * N, 0.0f);
+        std::mt19937 rng(400 + N * 17 + ldy);
+        std::uniform_real_distribution<float> dist(-50.0f, 50.0f);
+        for (int r = 0; r < T; ++r) {
+            auto* row_h = reinterpret_cast<__half*>(h_buf.data() + static_cast<std::size_t>(r) * ldy);
+            for (int c = 0; c < N; ++c) {
+                const __half hv = __float2half(dist(rng));
+                row_h[c] = hv;
+                h_exp[static_cast<std::size_t>(r) * N + c] = __half2float(hv);
+            }
+        }
+        auto* row2_h = reinterpret_cast<__half*>(h_buf.data() + 2u * ldy);
+        row2_h[N - 1] = __float2half(std::numeric_limits<float>::quiet_NaN());
+
+        float* d_y = nullptr;
+        unsigned long long* d_nf = nullptr;
+        HIP_CK(hipMalloc(&d_y, h_buf.size() * sizeof(float)));
+        HIP_CK(hipMalloc(&d_nf, sizeof(unsigned long long)));
+        HIP_CK(hipMemcpy(d_y, h_buf.data(), h_buf.size() * sizeof(float), hipMemcpyHostToDevice));
+        HIP_CK(hipMemset(d_nf, 0, sizeof(unsigned long long)));
+
+        check(!gfx906::can_widen_rows_f16_inplace(N, ldy, d_y), "narrow/unaligned routes to generic widen");
+        gfx906::launch_widen_rows_f16_inplace(d_y, T, N, ldy, nullptr, 1, d_nf);
+        HIP_CK(hipGetLastError());
+        HIP_CK(hipDeviceSynchronize());
+
+        std::vector<float> h_out(h_buf.size());
+        unsigned long long h_nf = 0;
+        HIP_CK(hipMemcpy(h_out.data(), d_y, h_buf.size() * sizeof(float), hipMemcpyDeviceToHost));
+        HIP_CK(hipMemcpy(&h_nf, d_nf, sizeof(unsigned long long), hipMemcpyDeviceToHost));
+        HIP_CK(hipFree(d_y));
+        HIP_CK(hipFree(d_nf));
+
+        check(h_nf == 1ull, "generic widen_rows_f16 nonfinite counter == 1");
+        for (int r = 0; r < T; ++r) {
+            for (int c = 0; c < N; ++c) {
+                if (r == 2 && c == N - 1) continue;
+                if (h_out[static_cast<std::size_t>(r) * ldy + c] != h_exp[static_cast<std::size_t>(r) * N + c]) {
+                    check(false, "generic widen_rows_f16 value mismatch");
+                    break;
+                }
+            }
+        }
+    }
+
     // 3. Test reduce_widen_f16_kernel<S> for S=2, 4, 8
     auto test_splitk = [&](auto tag) {
         constexpr int S = decltype(tag)::value;

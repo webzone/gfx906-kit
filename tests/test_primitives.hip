@@ -20,6 +20,8 @@
 
 struct PrimOut {
     int sdot_res;
+    int sdot0_res;
+    int sdot0_neg;
     float fdot_res;
     float fdot_big;
     uint32_t align_res;
@@ -52,11 +54,14 @@ __global__ void test_primitives_kernel(const uint8_t* q8_buf, PrimOut* out) {
     const int half = tid >> 5;
 
     if (tid == 0) {
-        // 1. sdot4: {-128, 127, -5, 13} . {-128, -1, 10, 7} + 100
-        // = 16384 - 127 - 50 + 91 + 100 = 16398
+        // 1. sdot4 & sdot4_zero: {-128, 127, -5, 13} . {-128, -1, 10, 7} = 16298 (+ 100 = 16398)
         const uint32_t a = 0x0DFB7F80u;
         const uint32_t b = 0x070AFF80u;
         out->sdot_res = gfx906::sdot4(static_cast<int>(a), static_cast<int>(b), 100);
+        out->sdot0_res = gfx906::sdot4_zero(static_cast<int>(a), static_cast<int>(b));
+        // Signed negative result: {127, -128, 100, -100} . {-128, 127, -50, 50}
+        // = -16256 - 16256 - 5000 - 5000 = -42512
+        out->sdot0_neg = gfx906::sdot4_zero(static_cast<int>(0x9C64807Fu), static_cast<int>(0x32CE7F80u));
 
         // 2. fdot2 & FP32 accumulation beyond FP16 max (65504)
         const __half2 h1 = __floats2half2_rn(3.5f, -2.25f);
@@ -187,6 +192,8 @@ int main() {
     HIP_CK(hipFree(d_out));
 
     check(h.sdot_res == 16398, "sdot4 signed extremes");
+    check(h.sdot0_res == 16298, "sdot4_zero matches sdot4(a, b, 0)");
+    check(h.sdot0_neg == -42512, "sdot4_zero negative signed extremes");
     check(h.fdot_res == -30.5f, "fdot2_h2 exact");
     check(h.fdot_big == 130000.0f, "fdot2 FP32 accumulation > 65504");
     check(h.align_res == 0xCCDD1122u, "alignbyte(2)");
