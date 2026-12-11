@@ -27,13 +27,24 @@ using ConstScalarPtr = const T __attribute__((address_space(4))) *;
 
 typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
 
+// Explicit address-space casts (C-style cast lowers to LLVM addrspacecast in AMDGPU Clang).
+template <typename T>
+static __device__ __forceinline__ GlobalPtr<T> as_global_ptr(const void* ptr) {
+    return (GlobalPtr<T>)(ptr);
+}
+
+template <typename T>
+static __device__ __forceinline__ ConstScalarPtr<T> as_const_scalar_ptr(const void* ptr) {
+    return (ConstScalarPtr<T>)(ptr);
+}
+
 // Nontemporal 128-bit and 32-bit global loads (single-use weights bypass L2 cache).
 static __device__ __forceinline__ u32x4 nontemporal_load_u32x4(const void* ptr) {
-    return __builtin_nontemporal_load(reinterpret_cast<GlobalPtr<u32x4>>(ptr));
+    return __builtin_nontemporal_load(as_global_ptr<u32x4>(ptr));
 }
 
 static __device__ __forceinline__ uint32_t nontemporal_load_u32(const void* ptr) {
-    return __builtin_nontemporal_load(reinterpret_cast<GlobalPtr<uint32_t>>(ptr));
+    return __builtin_nontemporal_load(as_global_ptr<uint32_t>(ptr));
 }
 
 // Hoist a wave-uniform pointer into SGPRs via readfirstlane so LLVM emits SADDR scalar-base global loads.

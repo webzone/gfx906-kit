@@ -95,7 +95,7 @@ inline void quantize_f32_to_q8_split(const float* X_f32, int64_t T, int64_t K, i
 // Direct-from-v4-Q8_0 INT8 sdot4 GEMM: Y[T, N] = X[T, K] * W[N, K]^T (+ beta * Y when beta != 0).
 // Preconditions: K % 128 == 0, kc % 128 == 0, W_v4 is valid v4 Q8_0 layout with N rows and K cols.
 __global__ void __launch_bounds__(256)
-__attribute__((amdgpu_waves_per_eu(2, 2), amdgpu_num_vgpr(128)))
+__attribute__((amdgpu_waves_per_eu(2, 2)))
 k_gemm_q8v(const uint8_t* __restrict__ w_v4, std::size_t rg_bytes,
            const int8_t* __restrict__ xq, const float* __restrict__ xd,
            float* __restrict__ Y, int64_t N, int64_t K, int64_t T, int64_t ldy,
@@ -111,9 +111,25 @@ k_gemm_q8v(const uint8_t* __restrict__ w_v4, std::size_t rg_bytes,
     __shared__ float lxd[KB][BT];          //  1,024 B
 
     const int tid = static_cast<int>(threadIdx.x);
+    const int gx = static_cast<int>((N + BN - 1) / BN);
     const int gy = static_cast<int>((T + BT - 1) / BT);
-    const int n0 = (swz ? (static_cast<int>(blockIdx.x) / gy) : static_cast<int>(blockIdx.x)) * BN;
-    const int t0 = (swz ? (static_cast<int>(blockIdx.x) % gy) : static_cast<int>(blockIdx.y)) * BT;
+    int n0, t0;
+    if (swz) {
+        // 2D strip swizzle (SWZ_T = 8 token tiles per strip): maximizes L2 weight reuse across <= 8
+        // concurrent token tiles while spreading active CUs across N columns to avoid power-of-2
+        // HBM/L2 channel camping on wide-N, short-K shapes (e.g. hc_up T=4096 N=8192 K=256).
+        constexpr int SWZ_T = 8;
+        const int bid = static_cast<int>(blockIdx.x);
+        const int strip = bid / (gx * SWZ_T);
+        const int strip_t0 = strip * SWZ_T;
+        const int h = (gy - strip_t0 < SWZ_T) ? (gy - strip_t0) : SWZ_T;
+        const int idx = bid - strip * (gx * SWZ_T);
+        n0 = (idx / h) * BN;
+        t0 = (strip_t0 + (idx % h)) * BT;
+    } else {
+        n0 = static_cast<int>(blockIdx.x) * BN;
+        t0 = static_cast<int>(blockIdx.y) * BT;
+    }
     const int rg = tid & 15;
     const int tg = tid >> 4;
 
@@ -134,14 +150,14 @@ k_gemm_q8v(const uint8_t* __restrict__ w_v4, std::size_t rg_bytes,
         uint32_t w[17];
 #pragma unroll
         for (int gi = 0; gi < 4; ++gi) {
-            const u32x4 v = *reinterpret_cast<GlobalPtr<u32x4>>(sb + static_cast<std::size_t>(gi) * 1024u +
-                                                                static_cast<std::size_t>(row_lane) * 16u);
+            const u32x4 v = *as_global_ptr<u32x4>(sb + static_cast<std::size_t>(gi) * 1024u +
+                                                  static_cast<std::size_t>(row_lane) * 16u);
             w[4 * gi + 0] = v.x;
             w[4 * gi + 1] = v.y;
             w[4 * gi + 2] = v.z;
             w[4 * gi + 3] = v.w;
         }
-        w[16] = *reinterpret_cast<GlobalPtr<uint32_t>>(sb + 4096u + static_cast<std::size_t>(row_lane) * 4u);
+        w[16] = *as_global_ptr<uint32_t>(sb + 4096u + static_cast<std::size_t>(row_lane) * 4u);
 
         int4 rx[BT * (KS / 16) / 256];
 #pragma unroll
@@ -150,10 +166,12 @@ k_gemm_q8v(const uint8_t* __restrict__ w_v4, std::size_t rg_bytes,
             const int rr = i >> 3;
             const int cc = i & 7;
             const int64_t t_clamped = (t0 + rr < T) ? (t0 + rr) : (T - 1);
-            rx[u] = *reinterpret_cast<GlobalPtr<int4>>(xq + t_clamped * K + k0 + cc * 16);
+            const u32x4 vx = *as_global_ptr<u32x4>(xq + t_clamped * K + k0 + cc * 16);
+            rx[u] = make_int4(static_cast<int>(vx.x), static_cast<int>(vx.y),
+                              static_cast<int>(vx.z), static_cast<int>(vx.w));
         }
         const int64_t td_clamped = (t0 + (tid >> 2) < T) ? (t0 + (tid >> 2)) : (T - 1);
-        const float rd = *reinterpret_cast<GlobalPtr<float>>(xd + td_clamped * (K >> 5) + (k0 >> 5) + (tid & 3));
+        const float rd = *as_global_ptr<float>(xd + td_clamped * (K >> 5) + (k0 >> 5) + (tid & 3));
 
         // Unpack block 0 (2-byte shifted) and block 1 (4-byte aligned) into LDS.
         int q[8];

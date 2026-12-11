@@ -195,11 +195,31 @@ static int test_type(const char* name, int dim, int nrows) {
     std::vector<double> wrow;
     const std::size_t rb = G::row_bytes(TYPE, dim);
     for (int r = 0; r < nrows; ++r) {
-        dequant_row_fp64(TYPE, h_raw.data() + static_cast<std::size_t>(r) * rb, dim, wrow);
-        for (int j = 0; j < kMaxC; ++j) {
-            double s = 0.0;
-            for (int k = 0; k < dim; ++k) s += wrow[k] * h_xf[j][k];
-            ref[static_cast<std::size_t>(j) * nrows + r] = s;
+        if constexpr (TYPE == G::kTypeQ4_0) {
+            // Q4_0 consumes Q8_1's stored FP16 ds.y sum term (matching llama.cpp / Strata native_mmvq).
+            const auto* wb = reinterpret_cast<const G::Q40Block*>(h_raw.data() + static_cast<std::size_t>(r) * rb);
+            for (int j = 0; j < kMaxC; ++j) {
+                double s = 0.0;
+                for (int b = 0; b < nb32; ++b) {
+                    const double dw = static_cast<double>(__half2float(wb[b].d));
+                    const auto& xb = h_x[static_cast<std::size_t>(j) * nb32 + b];
+                    const float2 ds = __half22float2(xb.ds);
+                    int qdot = 0;
+                    for (int i = 0; i < 16; ++i) {
+                        qdot += static_cast<int>(wb[b].qs[i] & 0x0F) * static_cast<int>(xb.qs[i]);
+                        qdot += static_cast<int>(wb[b].qs[i] >> 4)   * static_cast<int>(xb.qs[i + 16]);
+                    }
+                    s += dw * (static_cast<double>(ds.x) * qdot - 8.0 * static_cast<double>(ds.y));
+                }
+                ref[static_cast<std::size_t>(j) * nrows + r] = s;
+            }
+        } else {
+            dequant_row_fp64(TYPE, h_raw.data() + static_cast<std::size_t>(r) * rb, dim, wrow);
+            for (int j = 0; j < kMaxC; ++j) {
+                double s = 0.0;
+                for (int k = 0; k < dim; ++k) s += wrow[k] * h_xf[j][k];
+                ref[static_cast<std::size_t>(j) * nrows + r] = s;
+            }
         }
     }
 

@@ -120,6 +120,7 @@ static __device__ __forceinline__ void sb_dot_q4_0(const uint8_t* sb, int lane, 
         ConstScalarPtr<int> yt = yq + static_cast<int64_t>(t) * ystride_i;
         {
             const float dy = h2f_bits(static_cast<uint32_t>(yt[0]) & 0xFFFFu);
+            const float sy = h2f_bits(static_cast<uint32_t>(yt[0]) >> 16);
             int s = sdot4_zero(static_cast<int>(q0[0] & 0x0F0F0F0Fu), yt[1]);
             s = sdot4(static_cast<int>(q0[1] & 0x0F0F0F0Fu), yt[2], s);
             s = sdot4(static_cast<int>(q0[2] & 0x0F0F0F0Fu), yt[3], s);
@@ -128,11 +129,11 @@ static __device__ __forceinline__ void sb_dot_q4_0(const uint8_t* sb, int lane, 
             s = sdot4(static_cast<int>((q0[1] >> 4) & 0x0F0F0F0Fu), yt[6], s);
             s = sdot4(static_cast<int>((q0[2] >> 4) & 0x0F0F0F0Fu), yt[7], s);
             s = sdot4(static_cast<int>((q0[3] >> 4) & 0x0F0F0F0Fu), yt[8], s);
-            const int xsum = q8_1_sum32(yt);
-            acc[t] = fmaf(dw0 * dy, static_cast<float>(s - 8 * xsum), acc[t]);
+            acc[t] = fmaf(dw0, fmaf(dy, static_cast<float>(s), -8.0f * sy), acc[t]);
         }
         {
             const float dy = h2f_bits(static_cast<uint32_t>(yt[9]) & 0xFFFFu);
+            const float sy = h2f_bits(static_cast<uint32_t>(yt[9]) >> 16);
             int s = sdot4_zero(static_cast<int>(q1[0] & 0x0F0F0F0Fu), yt[10]);
             s = sdot4(static_cast<int>(q1[1] & 0x0F0F0F0Fu), yt[11], s);
             s = sdot4(static_cast<int>(q1[2] & 0x0F0F0F0Fu), yt[12], s);
@@ -141,8 +142,7 @@ static __device__ __forceinline__ void sb_dot_q4_0(const uint8_t* sb, int lane, 
             s = sdot4(static_cast<int>((q1[1] >> 4) & 0x0F0F0F0Fu), yt[15], s);
             s = sdot4(static_cast<int>((q1[2] >> 4) & 0x0F0F0F0Fu), yt[16], s);
             s = sdot4(static_cast<int>((q1[3] >> 4) & 0x0F0F0F0Fu), yt[17], s);
-            const int xsum = q8_1_sum32(yt + 9);
-            acc[t] = fmaf(dw1 * dy, static_cast<float>(s - 8 * xsum), acc[t]);
+            acc[t] = fmaf(dw1, fmaf(dy, static_cast<float>(s), -8.0f * sy), acc[t]);
         }
     }
 }
@@ -262,7 +262,7 @@ static __device__ __forceinline__ void sb_dot_q5_k(const uint8_t* sb, int lane, 
 #pragma unroll
     for (int t = 0; t < NT; ++t) { sd[t] = 0.0f; sm[t] = 0.0f; }
 
-#pragma unroll
+#pragma unroll 2
     for (int c = 0; c < 4; ++c) {
         const u32x4 qa = load_quad(sb, 3 + 2 * c, lane);
         const u32x4 qb = load_quad(sb, 4 + 2 * c, lane);
@@ -434,11 +434,11 @@ static __device__ __forceinline__ void sb_dot_q6_k(const uint8_t* sb, int lane, 
         for (int t = 0; t < NT; ++t) sf[t] = 0.0f;
 
         // Block 0, n = 0 (ql quads 0..3, qh quads 8..9, scales scq.x/scq.y) and n = 1 (ql quads 4..7, qh quads 10..11)
-#pragma unroll
+#pragma unroll 1
         for (int n = 0; n < 2; ++n) {
             const uint32_t slo = (n == 0) ? scq.x : scq.z;
             const uint32_t shi = (n == 0) ? scq.y : scq.w;
-#pragma unroll
+#pragma unroll 1
             for (int h = 0; h < 2; ++h) {
                 const u32x4 la = load_quad(sb, 4 * n + h, lane);
                 const u32x4 lb = load_quad(sb, 4 * n + 2 + h, lane);
@@ -476,11 +476,11 @@ static __device__ __forceinline__ void sb_dot_q6_k(const uint8_t* sb, int lane, 
             out[3] = alignbyte(next0, a.w, 2u);
         };
 
-#pragma unroll
+#pragma unroll 1
         for (int n = 0; n < 2; ++n) {
             const uint32_t slo = (n == 0) ? sc0 : sc2;
             const uint32_t shi = (n == 0) ? sc1 : sc3;
-#pragma unroll
+#pragma unroll 1
             for (int h = 0; h < 2; ++h) {
                 uint32_t qa[4], qb[4], qh[4];
                 load_shifted4(13 + 4 * n + h, qa);
@@ -533,6 +533,7 @@ static __device__ __forceinline__ void sb_dot_tail(const uint8_t* sb, int lane, 
         for (int t = 0; t < NT; ++t) {
             ConstScalarPtr<int> yt = yq + static_cast<int64_t>(t) * ystride_i;
             const float dy = h2f_bits(static_cast<uint32_t>(yt[0]) & 0xFFFFu);
+            const float sy = h2f_bits(static_cast<uint32_t>(yt[0]) >> 16);
             int s = sdot4_zero(static_cast<int>(q0[0] & 0x0F0F0F0Fu), yt[1]);
             s = sdot4(static_cast<int>(q0[1] & 0x0F0F0F0Fu), yt[2], s);
             s = sdot4(static_cast<int>(q0[2] & 0x0F0F0F0Fu), yt[3], s);
@@ -541,7 +542,7 @@ static __device__ __forceinline__ void sb_dot_tail(const uint8_t* sb, int lane, 
             s = sdot4(static_cast<int>((q0[1] >> 4) & 0x0F0F0F0Fu), yt[6], s);
             s = sdot4(static_cast<int>((q0[2] >> 4) & 0x0F0F0F0Fu), yt[7], s);
             s = sdot4(static_cast<int>((q0[3] >> 4) & 0x0F0F0F0Fu), yt[8], s);
-            acc[t] = fmaf(dw0 * dy, static_cast<float>(s - 8 * q8_1_sum32(yt)), acc[t]);
+            acc[t] = fmaf(dw0, fmaf(dy, static_cast<float>(s), -8.0f * sy), acc[t]);
         }
     } else if constexpr (TYPE == gguf::kTypeIQ4_NL) {
         uint32_t w[5];
@@ -578,11 +579,11 @@ static __device__ __forceinline__ void sb_dot_tail(const uint8_t* sb, int lane, 
         float sf[NT];
 #pragma unroll
         for (int t = 0; t < NT; ++t) sf[t] = 0.0f;
-#pragma unroll
+#pragma unroll 1
         for (int n = 0; n < 2; ++n) {
             const uint32_t slo = (n == 0) ? sc0 : sc2;
             const uint32_t shi = (n == 0) ? sc1 : sc3;
-#pragma unroll
+#pragma unroll 1
             for (int h = 0; h < 2; ++h) {
                 uint32_t qa[4], qb[4], qh[4];
 #pragma unroll
@@ -643,7 +644,7 @@ static __device__ __forceinline__ void v4_mmvq_body(const uint8_t* __restrict__ 
     const int SG = S * static_cast<int>(gridDim.y);
 
     const uint8_t* base = w_mat + static_cast<std::size_t>(blockIdx.x) * rg_bytes;
-    ConstScalarPtr<int> y_base = reinterpret_cast<ConstScalarPtr<int>>(x);
+    ConstScalarPtr<int> y_base = as_const_scalar_ptr<int>(x);
     const int64_t ystride_i = x_stride_blocks * 9;
 
     float acc[NT];
