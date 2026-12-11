@@ -1,6 +1,8 @@
 # `gfx906-kit` v0.3.0 Architecture & Delivery Plan
 
-Target milestone: **`v0.3.0`** — expand `gfx906-kit` from decode-focused MMVQ + FP16 GEMM epilogues into a complete Layer-1 **Prefill + Decode + Multi-GPU** MI50/MI60 (`gfx906`) hardware toolkit reusable across `strata-gfx906`, `llama-gfx906`, `vllm-gfx906`, and `maya-gfx906`.
+Target milestone: **`v0.3.0`** — expand `gfx906-kit` from decode-focused MMVQ + FP16 GEMM epilogues into a complete Layer-1 **Wave64 `v4` Decode + Direct `sdot4` Prefill + Multi-GPU** MI50/MI60 (`gfx906`) hardware toolkit reusable across `strata-gfx906`, `llama-gfx906`, `vllm-gfx906`, and `maya-gfx906`.
+
+See [SPEC_V0.3.0_RUBY_ABSORPTION.md](SPEC_V0.3.0_RUBY_ABSORPTION.md) for the complete `v0.3.0` implementation specification covering `v4` 64-row wave64 weight repacking, `SMEM` scalar-activation `v4_mmvq`, and direct-from-`v4`-`Q8_0` `sdot4` prefill GEMM (`Q8V`), absorbed from MIT-licensed `G0ldd1/ruby-gfx906` v2.0.
 
 ---
 
