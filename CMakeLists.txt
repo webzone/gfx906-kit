@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(gfx906_kit VERSION 0.3.0 LANGUAGES CXX)
+project(gfx906_kit VERSION 0.4.0 LANGUAGES CXX)
 
 option(GFX906_KIT_BUILD_TESTS "Build standalone MI50 (gfx906) HIP verification tests" OFF)
 option(GFX906_KIT_BUILD_BENCH "Build standalone MI50 (gfx906) HIP microbenchmarks" OFF)

@@ -182,6 +182,8 @@ int main() {
         {G::kTypeIQ2_XXS, "IQ2_XXS", 512,  64,  2},
         {G::kTypeIQ2_XS,  "IQ2_XS",  512,  64,  2},
         {G::kTypeIQ2_S,   "IQ2_S",   512,  64,  2},
+        {G::kTypeIQ1_M,   "IQ1_M",   512,  64,  2},
+        {G::kTypeIQ1_M,   "IQ1_M",   2048, 128, 1},
     };
     for (const auto& c : cases) {
         const int f = test_roundtrip(c.type, c.name, c.K, c.N, c.n_mat, rng);

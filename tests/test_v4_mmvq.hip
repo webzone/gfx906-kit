@@ -328,6 +328,55 @@ int main() {
     fails += test_type<G::kTypeQ4_0>("Q4_0", 96, 130);
     fails += test_type<G::kTypeIQ4_NL>("IQ4_NL", 96, 130);
 
+    // 4) Zero-VRAM dual-matrix launch_mmvq_pair bit-exact check vs separate launch_mmvq calls
+    {
+        std::mt19937 rng(20261211u);
+        const int K = 2048, N1 = 384, N2 = 256, nc = 4;
+        std::vector<uint8_t> r1, r2;
+        fill_random_weights(G::kTypeQ8_0, r1, K, N1, rng);
+        fill_random_weights(G::kTypeQ8_0, r2, K, N2, rng);
+        const V::V4Layout L1 = V::make_layout(G::kTypeQ8_0, K, N1, 1);
+        const V::V4Layout L2 = V::make_layout(G::kTypeQ8_0, K, N2, 1);
+        std::vector<uint8_t> v1(L1.bytes), v2(L2.bytes);
+        V::pack_host(L1, r1.data(), v1.data());
+        V::pack_host(L2, r2.data(), v2.data());
+        std::vector<G::Q81Block> hx(static_cast<std::size_t>(nc * (K / 32)));
+        std::uniform_real_distribution<float> xd(0.01f, 0.2f);
+        std::uniform_int_distribution<int> xq(-127, 127);
+        for (auto& b : hx) {
+            const float d = xd(rng);
+            int s = 0;
+            for (int i = 0; i < 32; ++i) { b.qs[i] = static_cast<int8_t>(xq(rng)); s += b.qs[i]; }
+            b.ds = __floats2half2_rn(d, d * static_cast<float>(s));
+        }
+        uint8_t *dw1 = nullptr, *dw2 = nullptr;
+        G::Q81Block* dx = nullptr;
+        float *da1 = nullptr, *da2 = nullptr, *db1 = nullptr, *db2 = nullptr;
+        HIP_CK(hipMalloc(&dw1, L1.bytes)); HIP_CK(hipMalloc(&dw2, L2.bytes));
+        HIP_CK(hipMalloc(&dx, hx.size() * sizeof(G::Q81Block)));
+        HIP_CK(hipMalloc(&da1, nc * N1 * sizeof(float))); HIP_CK(hipMalloc(&da2, nc * N2 * sizeof(float)));
+        HIP_CK(hipMalloc(&db1, nc * N1 * sizeof(float))); HIP_CK(hipMalloc(&db2, nc * N2 * sizeof(float)));
+        HIP_CK(hipMemcpy(dw1, v1.data(), L1.bytes, hipMemcpyHostToDevice));
+        HIP_CK(hipMemcpy(dw2, v2.data(), L2.bytes, hipMemcpyHostToDevice));
+        HIP_CK(hipMemcpy(dx, hx.data(), hx.size() * sizeof(G::Q81Block), hipMemcpyHostToDevice));
+        V::launch_mmvq(G::kTypeQ8_0, dw1, L1, dx, da1, nc, nullptr);
+        V::launch_mmvq(G::kTypeQ8_0, dw2, L2, dx, da2, nc, nullptr);
+        V::launch_mmvq_pair(G::kTypeQ8_0, dw1, L1, db1, dw2, L2, db2, dx, nc, nullptr);
+        HIP_CK(hipDeviceSynchronize());
+        std::vector<float> ha1(nc * N1), ha2(nc * N2), hb1(nc * N1), hb2(nc * N2);
+        HIP_CK(hipMemcpy(ha1.data(), da1, ha1.size() * 4, hipMemcpyDeviceToHost));
+        HIP_CK(hipMemcpy(ha2.data(), da2, ha2.size() * 4, hipMemcpyDeviceToHost));
+        HIP_CK(hipMemcpy(hb1.data(), db1, hb1.size() * 4, hipMemcpyDeviceToHost));
+        HIP_CK(hipMemcpy(hb2.data(), db2, hb2.size() * 4, hipMemcpyDeviceToHost));
+        int pdiff = 0;
+        for (std::size_t i = 0; i < ha1.size(); ++i) if (std::memcmp(&ha1[i], &hb1[i], 4) != 0) ++pdiff;
+        for (std::size_t i = 0; i < ha2.size(); ++i) if (std::memcmp(&ha2[i], &hb2[i], 4) != 0) ++pdiff;
+        HIP_CK(hipFree(dw1)); HIP_CK(hipFree(dw2)); HIP_CK(hipFree(dx));
+        HIP_CK(hipFree(da1)); HIP_CK(hipFree(da2)); HIP_CK(hipFree(db1)); HIP_CK(hipFree(db2));
+        if (pdiff != 0) ++fails;
+        std::printf("  Q8_0 pair K=%d N1=%d N2=%d nc=%d | exact_diffs=%d -> %s\n", K, N1, N2, nc, pdiff, pdiff == 0 ? "PASS" : "FAIL");
+    }
+
     std::printf("test_v4_mmvq: %s (%d failures)\n", fails == 0 ? "PASS" : "FAIL", fails);
     return fails == 0 ? 0 : 1;
 }
